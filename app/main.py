@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from app.analysis import analyze_candles
+from app.backtest import run_backtest
 from app.mcp_client import (
     inspect_iqoption_mcp,
     get_iqoption_assets,
@@ -20,20 +21,22 @@ from app.mcp_client import (
 
 app = FastAPI(
     title="IA Trader IQ Option",
-    version="0.5.0",
+    version="0.6.0",
     description=(
-        "API de análise técnica com confirmação em dois tempos gráficos. "
-        "Somente leitura. Não executa operações."
+        "API de análise técnica, confirmação em dois tempos gráficos "
+        "e backtest histórico. Somente leitura. "
+        "Não executa operações."
     ),
 )
 
 
-# IDs confirmados na consulta de ativos OTC.
+# IDs confirmados dos ativos OTC.
 ASSET_BY_ID = {
     76: "EUR/USD",
     81: "GBP/USD",
     85: "USD/JPY",
 }
+
 
 TIMEFRAME_SECONDS = {
     "1m": 60,
@@ -82,11 +85,11 @@ class AnalyzeRequest(BaseModel):
 
 def normalize_market_candles(data) -> list[dict]:
     """
-    Converte diferentes estruturas de retorno da IQ Option
-    para o formato utilizado pelo módulo analysis.py.
+    Converte os candles da IQ Option para o formato
+    utilizado pelos módulos analysis.py e backtest.py.
     """
 
-    # Desembrulha estruturas como:
+    # Trata estruturas como:
     # {"candles": {"candles": [...]}}
     for _ in range(5):
         if isinstance(data, dict) and "candles" in data:
@@ -136,7 +139,9 @@ def normalize_market_candles(data) -> list[dict]:
                 f"Não foi possível validar o candle {index}."
             ) from exc
 
-    normalized.sort(key=lambda candle: candle["timestamp"])
+    normalized.sort(
+        key=lambda candle: candle["timestamp"]
+    )
 
     if len(normalized) < 50:
         raise ValueError(
@@ -147,6 +152,10 @@ def normalize_market_candles(data) -> list[dict]:
 
 
 def run_analysis(request: AnalyzeRequest) -> dict:
+    """
+    Executa a análise técnica de um único período.
+    """
+
     try:
         result = analyze_candles(
             [c.model_dump() for c in request.candles]
@@ -168,11 +177,12 @@ def run_analysis(request: AnalyzeRequest) -> dict:
 
 def classify_trend(analysis: dict) -> str:
     """
-    Interpreta a tendência retornada pelo módulo de análise.
-    Valores desconhecidos são tratados como indefinidos.
+    Classifica a tendência identificada no período de 5 minutos.
     """
 
-    trend = str(analysis.get("trend", "")).strip().lower()
+    trend = str(
+        analysis.get("trend", "")
+    ).strip().lower()
 
     bullish_values = {
         "up",
@@ -198,7 +208,6 @@ def classify_trend(analysis: dict) -> str:
     if trend in bearish_values:
         return "BAIXA"
 
-    # Compatibilidade com descrições textuais.
     if "alta" in trend or "bull" in trend:
         return "ALTA"
 
@@ -214,6 +223,9 @@ async def fetch_and_analyze(
     timeframe: Literal["1m", "5m"],
     count: int,
 ) -> tuple[dict, list[dict]]:
+    """
+    Consulta candles na IQ Option e executa a análise.
+    """
 
     market_data = await get_iqoption_candles(
         asset_id=asset_id,
@@ -243,10 +255,11 @@ async def fetch_and_analyze(
 def root():
     return {
         "name": "IA Trader IQ Option",
-        "version": "0.5.0",
+        "version": "0.6.0",
         "status": "online",
         "mode": "signals_only",
         "strategy": "dual_timeframe_confirmation",
+        "backtest_enabled": True,
         "execution_enabled": False,
     }
 
@@ -255,6 +268,7 @@ def root():
 def health():
     return {
         "status": "ok",
+        "version": "0.6.0",
         "execution_enabled": False,
     }
 
@@ -270,7 +284,7 @@ async def status():
 
     return {
         "service": "online",
-        "version": "0.5.0",
+        "version": "0.6.0",
         "iqoption_mcp_configured": configured,
         "iqoption_mcp_connected": mcp_status.get(
             "connected", False
@@ -288,12 +302,18 @@ async def status():
         "mcp_error": mcp_status.get("error"),
         "market_data_query": True,
         "live_market_data": False,
+        "backtest_enabled": True,
         "order_execution": False,
         "supported_assets": [
             "EUR/USD",
             "GBP/USD",
             "USD/JPY",
         ],
+        "supported_asset_ids": {
+            "EUR/USD": 76,
+            "GBP/USD": 81,
+            "USD/JPY": 85,
+        },
         "supported_timeframes": ["1m", "5m"],
         "strategy": "dual_timeframe_confirmation",
         "entry_timeframe": ENTRY_TIMEFRAME,
@@ -324,6 +344,10 @@ async def candles(
     timeframe: Literal["1m", "5m"] = "1m",
     count: int = Query(default=100, ge=50, le=1000),
 ):
+    """
+    Consulta candles históricos na IQ Option.
+    """
+
     try:
         return await get_iqoption_candles(
             asset_id=asset_id,
@@ -341,7 +365,9 @@ async def candles(
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Falha na consulta de candles da IQ Option.",
+                "message": (
+                    "Falha na consulta de candles da IQ Option."
+                ),
                 "error": type(exc).__name__,
             },
         ) from exc
@@ -353,8 +379,10 @@ async def market_signal(
     count: int = Query(default=100, ge=50, le=500),
 ):
     """
-    Busca candles de 1m e 5m.
-    Usa 5m para tendência e 1m para confirmação de entrada.
+    Gera sinal usando:
+    - 5 minutos para identificar tendência.
+    - 1 minuto para confirmar entrada.
+
     Não executa operações.
     """
 
@@ -364,13 +392,12 @@ async def market_signal(
         raise HTTPException(
             status_code=400,
             detail=(
-                "Ativo não reconhecido. Utilize os IDs: "
+                "Ativo não reconhecido. Utilize: "
                 "76 (EUR/USD), 81 (GBP/USD), 85 (USD/JPY)."
             ),
         )
 
     try:
-        # Consulta independente dos dois períodos.
         analysis_1m, candles_1m = await fetch_and_analyze(
             asset_id=asset_id,
             asset=asset,
@@ -387,20 +414,21 @@ async def market_signal(
 
         trend_5m = classify_trend(analysis_5m)
 
-        entry_signal = str(
+        entry_signal_1m = str(
             analysis_1m.get("signal", "WAIT")
         ).upper()
 
-        # Só libera sinal quando os dois tempos concordam.
-        if trend_5m == "ALTA" and entry_signal == "CALL":
+        if trend_5m == "ALTA" and entry_signal_1m == "CALL":
             final_signal = "CALL"
+
             reason = (
                 "Tendência de alta confirmada em 5m "
                 "e entrada confirmada em 1m."
             )
 
-        elif trend_5m == "BAIXA" and entry_signal == "PUT":
+        elif trend_5m == "BAIXA" and entry_signal_1m == "PUT":
             final_signal = "PUT"
+
             reason = (
                 "Tendência de baixa confirmada em 5m "
                 "e entrada confirmada em 1m."
@@ -427,7 +455,7 @@ async def market_signal(
             "suggested_expiry_minutes": SUGGESTED_EXPIRY_MINUTES,
             "strategy": "dual_timeframe_confirmation",
             "trend_5m": trend_5m,
-            "entry_signal_1m": entry_signal,
+            "entry_signal_1m": entry_signal_1m,
             "analysis_1m": analysis_1m,
             "analysis_5m": analysis_5m,
             "candles_received": {
@@ -461,7 +489,105 @@ async def market_signal(
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Não foi possível gerar o sinal de mercado.",
+                "message": (
+                    "Não foi possível gerar o sinal de mercado."
+                ),
+                "error": type(exc).__name__,
+            },
+        ) from exc
+
+
+@app.get("/api/backtest")
+async def backtest(
+    asset_id: int = Query(gt=0),
+    count: int = Query(default=1000, ge=100, le=1000),
+    payout: float = Query(default=0.87, gt=0, le=1),
+    stake: float = Query(default=10.0, gt=0),
+):
+    """
+    Executa backtest histórico em memória.
+
+    Consulta candles de 1m e 5m.
+    Simula entrada após o fechamento do candle de sinal.
+    Não executa operações na corretora.
+    """
+
+    asset = ASSET_BY_ID.get(asset_id)
+
+    if asset is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Ativo não reconhecido. Utilize: "
+                "76 (EUR/USD), 81 (GBP/USD), 85 (USD/JPY)."
+            ),
+        )
+
+    try:
+        data_1m = await get_iqoption_candles(
+            asset_id=asset_id,
+            timeframe="1m",
+            count=count,
+        )
+
+        data_5m = await get_iqoption_candles(
+            asset_id=asset_id,
+            timeframe="5m",
+            count=count,
+        )
+
+        if (
+            not data_1m.get("success")
+            or not data_5m.get("success")
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Não foi possível obter os candles históricos."
+                ),
+            )
+
+        normalized_1m = normalize_market_candles(
+            data_1m.get("candles")
+        )
+
+        normalized_5m = normalize_market_candles(
+            data_5m.get("candles")
+        )
+
+        result = run_backtest(
+            candles_1m=normalized_1m,
+            candles_5m=normalized_5m,
+            asset=asset,
+            payout=payout,
+            stake=stake,
+        )
+
+        result["asset_id"] = asset_id
+
+        result["candles_received"] = {
+            "1m": len(normalized_1m),
+            "5m": len(normalized_5m),
+        }
+
+        result["data_source"] = "IQ Option MCP"
+
+        return result
+
+    except HTTPException:
+        raise
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": "Falha ao executar backtest.",
                 "error": type(exc).__name__,
             },
         ) from exc
@@ -469,11 +595,19 @@ async def market_signal(
 
 @app.post("/api/analyze")
 def analyze(request: AnalyzeRequest):
+    """
+    Analisa candles enviados manualmente.
+    """
+
     return run_analysis(request)
 
 
 @app.post("/api/signal")
 def signal(request: AnalyzeRequest):
+    """
+    Gera sinal para candles enviados manualmente.
+    """
+
     result = run_analysis(request)
 
     result["warning"] = (
