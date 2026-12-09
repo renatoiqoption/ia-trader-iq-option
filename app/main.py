@@ -58,6 +58,7 @@ def health():
 
 
 
+
 @app.get("/api/status")
 async def status():
     configured = bool(
@@ -70,9 +71,11 @@ async def status():
     return {
         "service": "online",
         "iqoption_mcp_configured": configured,
-        "iqoption_mcp_connected": mcp_status["connected"],
+        "iqoption_mcp_connected": mcp_status.get("connected", False),
         "mcp_tools_count": mcp_status.get("tools_count", 0),
         "mcp_tools": mcp_status.get("tools", []),
+        "capabilities": mcp_status.get("capabilities", []),
+        "capabilities_error": mcp_status.get("capabilities_error"),
         "mcp_error": mcp_status.get("error"),
         "live_market_data": False,
         "order_execution": False,
@@ -80,6 +83,7 @@ async def status():
         "supported_timeframes": ["1m", "5m"],
         "strategy": "confirmation",
     }
+
 
 
 
