@@ -3,7 +3,12 @@ import os
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from app.analysis import analyze_candles
 from app.mcp_client import (
@@ -12,14 +17,24 @@ from app.mcp_client import (
     get_iqoption_candles,
 )
 
+
 app = FastAPI(
     title="IA Trader IQ Option",
-    version="0.3.0",
+    version="0.4.0",
     description=(
-        "API experimental de análise técnica e geração de sinais. "
-        "Não executa operações."
+        "API de análise técnica e geração de sinais. "
+        "Somente leitura. Não executa operações."
     ),
 )
+
+
+# IDs identificados na consulta de ativos da IQ Option.
+# Os três ativos são versões OTC.
+ASSET_BY_ID = {
+    76: "EUR/USD",
+    81: "GBP/USD",
+    86: "USD/JPY",
+}
 
 
 class Candle(BaseModel):
@@ -51,15 +66,70 @@ class AnalyzeRequest(BaseModel):
 
     asset: Literal["EUR/USD", "GBP/USD", "USD/JPY"]
     timeframe: Literal["1m", "5m"]
-    candles: list[Candle] = Field(min_length=50, max_length=500)
+    candles: list[Candle] = Field(
+        min_length=50,
+        max_length=500,
+    )
 
 
-class MarketCandlesRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+def normalize_market_candles(data) -> list[dict]:
+    """
+    Converte os candles da IQ Option para o formato
+    utilizado pelo módulo analysis.py.
+    """
 
-    asset_id: int = Field(gt=0)
-    timeframe: Literal["1m", "5m"]
-    count: int = Field(default=100, ge=50, le=1000)
+    if isinstance(data, dict):
+        if "candles" in data:
+            data = data["candles"]
+
+    if isinstance(data, dict):
+        if "candles" in data:
+            data = data["candles"]
+
+    if not isinstance(data, list):
+        raise ValueError(
+            "Formato de candles recebido da IQ Option inválido."
+        )
+
+    normalized = []
+
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"Candle inválido na posição {index}."
+            )
+
+        try:
+            candle = {
+                "timestamp": str(
+                    item.get("from", item.get("timestamp"))
+                ),
+                "open": float(item["open"]),
+                "high": float(
+                    item.get("max", item.get("high"))
+                ),
+                "low": float(
+                    item.get("min", item.get("low"))
+                ),
+                "close": float(item["close"]),
+            }
+
+            validated = Candle.model_validate(candle)
+            normalized.append(validated.model_dump())
+
+        except Exception as exc:
+            raise ValueError(
+                f"Não foi possível validar o candle {index}."
+            ) from exc
+
+    normalized.sort(key=lambda candle: candle["timestamp"])
+
+    if len(normalized) < 50:
+        raise ValueError(
+            "A IQ Option retornou menos de 50 candles válidos."
+        )
+
+    return normalized
 
 
 def run_analysis(request: AnalyzeRequest) -> dict:
@@ -67,6 +137,7 @@ def run_analysis(request: AnalyzeRequest) -> dict:
         result = analyze_candles(
             [c.model_dump() for c in request.candles]
         )
+
     except ValueError as exc:
         raise HTTPException(
             status_code=422,
@@ -85,7 +156,7 @@ def run_analysis(request: AnalyzeRequest) -> dict:
 def root():
     return {
         "name": "IA Trader IQ Option",
-        "version": "0.3.0",
+        "version": "0.4.0",
         "status": "online",
         "mode": "signals_only",
         "execution_enabled": False,
@@ -126,6 +197,7 @@ async def status():
             "capabilities_error"
         ),
         "mcp_error": mcp_status.get("error"),
+        "market_data_query": True,
         "live_market_data": False,
         "order_execution": False,
         "supported_assets": [
@@ -146,7 +218,9 @@ async def assets():
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Não foi possível consultar os ativos.",
+                "message": (
+                    "Não foi possível consultar os ativos."
+                ),
                 "error": result.get("error"),
             },
         )
@@ -161,13 +235,11 @@ async def candles(
     count: int = Query(default=100, ge=50, le=1000),
 ):
     try:
-        result = await get_iqoption_candles(
+        return await get_iqoption_candles(
             asset_id=asset_id,
             timeframe=timeframe,
             count=count,
         )
-
-        return result
 
     except ValueError as exc:
         raise HTTPException(
@@ -179,7 +251,94 @@ async def candles(
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Falha na consulta de candles da IQ Option.",
+                "message": (
+                    "Falha na consulta de candles da IQ Option."
+                ),
+                "error": type(exc).__name__,
+            },
+        ) from exc
+
+
+@app.get("/api/market-signal")
+async def market_signal(
+    asset_id: int = Query(gt=0),
+    timeframe: Literal["1m", "5m"] = "1m",
+    count: int = Query(default=100, ge=50, le=500),
+):
+    """
+    Busca candles na IQ Option e gera um sinal técnico.
+    Não executa operações.
+    """
+
+    asset = ASSET_BY_ID.get(asset_id)
+
+    if asset is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Ativo não reconhecido. Consulte /api/assets "
+                "e utilize um dos IDs configurados."
+            ),
+        )
+
+    try:
+        market_data = await get_iqoption_candles(
+            asset_id=asset_id,
+            timeframe=timeframe,
+            count=count,
+        )
+
+        if not market_data.get("success"):
+            raise HTTPException(
+                status_code=502,
+                detail="Falha ao buscar candles na IQ Option.",
+            )
+
+        normalized = normalize_market_candles(
+            market_data.get("candles")
+        )
+
+        request = AnalyzeRequest(
+            asset=asset,
+            timeframe=timeframe,
+            candles=normalized[-count:],
+        )
+
+        result = run_analysis(request)
+
+        result.update({
+            "asset_id": asset_id,
+            "asset_name": f"{asset} OTC",
+            "candles_received": len(normalized),
+            "last_candle_timestamp": (
+                normalized[-1]["timestamp"]
+            ),
+            "data_source": "IQ Option MCP",
+            "execution_enabled": False,
+            "warning": (
+                "Sinal experimental. Não é garantia de lucro. "
+                "Valide em conta demo antes de qualquer decisão."
+            ),
+        })
+
+        return result
+
+    except HTTPException:
+        raise
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": (
+                    "Não foi possível gerar o sinal de mercado."
+                ),
                 "error": type(exc).__name__,
             },
         ) from exc
