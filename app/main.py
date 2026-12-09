@@ -1,4 +1,6 @@
+
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
@@ -6,7 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.analysis import analyze_candles
 from app.backtest import run_backtest
-from app.monitor import init_db, register_signal, list_signals, summary as monitor_summary
+from app.monitor import (
+    init_db,
+    register_signal,
+    list_signals,
+    summary as monitor_summary,
+)
 from app.mcp_client import (
     inspect_iqoption_mcp,
     get_iqoption_assets,
@@ -14,7 +21,7 @@ from app.mcp_client import (
 )
 
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.1"
 
 app = FastAPI(
     title="IA Trader IQ Option",
@@ -38,21 +45,28 @@ SUGGESTED_EXPIRY_MINUTES = 5
 
 def _timestamp_to_datetime(value: str):
     """Converte timestamps epoch ou ISO para datetime UTC."""
-    from datetime import datetime, timezone
 
     raw = str(value).strip()
+
     try:
-        return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+        return datetime.fromtimestamp(
+            float(raw),
+            tz=timezone.utc,
+        )
     except ValueError:
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(
+            raw.replace("Z", "+00:00")
+        )
+
         if parsed.tzinfo is None:
             raise ValueError("Timestamp sem fuso horário.")
+
         return parsed.astimezone(timezone.utc)
 
 
 @app.on_event("startup")
 async def initialize_signal_monitor():
-    # O banco fica no Volume persistente montado em /data.
+    """Inicializa o banco persistente de sinais teóricos."""
     init_db()
 
 
@@ -67,14 +81,24 @@ class Candle(BaseModel):
 
     @model_validator(mode="after")
     def validate_ohlc(self):
-        if self.high < max(self.open, self.close, self.low):
+        if self.high < max(
+            self.open,
+            self.close,
+            self.low,
+        ):
             raise ValueError(
                 "A máxima deve ser o maior valor do candle."
             )
-        if self.low > min(self.open, self.close, self.high):
+
+        if self.low > min(
+            self.open,
+            self.close,
+            self.high,
+        ):
             raise ValueError(
                 "A mínima deve ser o menor valor do candle."
             )
+
         return self
 
 
@@ -83,7 +107,10 @@ class AnalyzeRequest(BaseModel):
 
     asset: Literal["EUR/USD", "GBP/USD", "USD/JPY"]
     timeframe: Literal["1m", "5m"]
-    candles: list[Candle] = Field(min_length=50, max_length=500)
+    candles: list[Candle] = Field(
+        min_length=50,
+        max_length=500,
+    )
 
 
 def normalize_market_candles(data) -> list[dict]:
@@ -104,17 +131,32 @@ def normalize_market_candles(data) -> list[dict]:
 
     for index, item in enumerate(data):
         if not isinstance(item, dict):
-            raise ValueError(f"Candle inválido na posição {index}.")
+            raise ValueError(
+                f"Candle inválido na posição {index}."
+            )
 
         try:
-            timestamp = item.get("from", item.get("timestamp"))
+            timestamp = item.get(
+                "from",
+                item.get("timestamp"),
+            )
+
             if timestamp is None:
                 raise ValueError("Timestamp ausente.")
 
-            high_value = item.get("max", item.get("high"))
-            low_value = item.get("min", item.get("low"))
+            high_value = item.get(
+                "max",
+                item.get("high"),
+            )
+            low_value = item.get(
+                "min",
+                item.get("low"),
+            )
+
             if high_value is None or low_value is None:
-                raise ValueError("Máxima ou mínima ausente.")
+                raise ValueError(
+                    "Máxima ou mínima ausente."
+                )
 
             candle = {
                 "timestamp": str(timestamp),
@@ -123,6 +165,7 @@ def normalize_market_candles(data) -> list[dict]:
                 "low": float(low_value),
                 "close": float(item["close"]),
             }
+
             validated = Candle.model_validate(candle)
             normalized.append(validated.model_dump())
 
@@ -131,7 +174,11 @@ def normalize_market_candles(data) -> list[dict]:
                 f"Não foi possível validar o candle {index}."
             ) from exc
 
-    normalized.sort(key=lambda candle: candle["timestamp"])
+    normalized.sort(
+        key=lambda candle: _timestamp_to_datetime(
+            candle["timestamp"]
+        )
+    )
 
     if len(normalized) < 50:
         raise ValueError(
@@ -146,35 +193,38 @@ def run_analysis(request: AnalyzeRequest) -> dict:
 
     try:
         result = analyze_candles(
-            [candle.model_dump() for candle in request.candles]
+            [
+                candle.model_dump()
+                for candle in request.candles
+            ]
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
 
     result.update({
         "asset": request.asset,
         "timeframe": request.timeframe,
     })
+
     return result
 
 
 def classify_trend(analysis: dict) -> str:
     """
-    Só confirma a direção em 5m quando direção técnica e sinal
-    operacional do próprio período concordam.
+    Identifica a direção técnica independentemente da confirmação
+    operacional do sinal.
     """
 
     trend = str(
         analysis.get("trend_direction", "")
     ).strip().upper()
-    signal = str(
-        analysis.get("signal", "WAIT")
-    ).strip().upper()
 
-    if trend == "ALTA" and signal == "CALL":
-        return "ALTA"
-    if trend == "BAIXA" and signal == "PUT":
-        return "BAIXA"
+    if trend in ("ALTA", "BAIXA"):
+        return trend
+
     return "INDEFINIDA"
 
 
@@ -206,6 +256,7 @@ async def fetch_and_analyze(
         timeframe=timeframe,
         candles=normalized[-count:],
     )
+
     return run_analysis(request), normalized
 
 
@@ -237,23 +288,39 @@ async def status():
         os.getenv("IQOPTION_MCP_URL")
         and os.getenv("IQOPTION_MCP_TOKEN")
     )
+
     mcp_status = await inspect_iqoption_mcp()
 
     return {
         "service": "online",
         "version": APP_VERSION,
         "iqoption_mcp_configured": configured,
-        "iqoption_mcp_connected": mcp_status.get("connected", False),
-        "mcp_tools_count": mcp_status.get("tools_count", 0),
+        "iqoption_mcp_connected": mcp_status.get(
+            "connected",
+            False,
+        ),
+        "mcp_tools_count": mcp_status.get(
+            "tools_count",
+            0,
+        ),
         "mcp_tools": mcp_status.get("tools", []),
-        "capabilities": mcp_status.get("capabilities", []),
-        "capabilities_error": mcp_status.get("capabilities_error"),
+        "capabilities": mcp_status.get(
+            "capabilities",
+            [],
+        ),
+        "capabilities_error": mcp_status.get(
+            "capabilities_error"
+        ),
         "mcp_error": mcp_status.get("error"),
         "market_data_query": True,
         "live_market_data": False,
         "backtest_enabled": True,
         "order_execution": False,
-        "supported_assets": ["EUR/USD", "GBP/USD", "USD/JPY"],
+        "supported_assets": [
+            "EUR/USD",
+            "GBP/USD",
+            "USD/JPY",
+        ],
         "supported_asset_ids": {
             "EUR/USD": 76,
             "GBP/USD": 81,
@@ -266,34 +333,49 @@ async def status():
         "suggested_expiry_minutes": SUGGESTED_EXPIRY_MINUTES,
         "signal_monitor_enabled": True,
         "signal_database": "/data/signals.db",
-        "order_execution": False,
+        "execution_enabled": False,
     }
 
 
 @app.get("/api/monitor/summary")
 def get_monitor_summary():
-    """Resumo dos sinais teóricos armazenados no Volume persistente."""
+    """Resumo dos sinais teóricos armazenados no Volume."""
     return monitor_summary()
 
 
 @app.get("/api/monitor/signals")
 def get_monitor_signals(
     limit: int = Query(default=100, ge=1, le=500),
-    result: Literal["PENDING", "WIN", "LOSS", "TIE", "UNVERIFIABLE"] | None = None,
+    result: Literal[
+        "PENDING",
+        "WIN",
+        "LOSS",
+        "TIE",
+        "UNVERIFIABLE",
+    ] | None = None,
 ):
     """Lista sinais registrados; não representa ordens executadas."""
+
     try:
         return {
-            "items": list_signals(limit=limit, result=result),
+            "items": list_signals(
+                limit=limit,
+                result=result,
+            ),
             "execution_enabled": False,
         }
+
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
 
 
 @app.get("/api/assets")
 async def assets():
     result = await get_iqoption_assets()
+
     if not result.get("success"):
         raise HTTPException(
             status_code=502,
@@ -302,6 +384,7 @@ async def assets():
                 "error": result.get("error"),
             },
         )
+
     return result
 
 
@@ -309,7 +392,11 @@ async def assets():
 async def candles(
     asset_id: int = Query(gt=0),
     timeframe: Literal["1m", "5m"] = "1m",
-    count: int = Query(default=100, ge=50, le=1000),
+    count: int = Query(
+        default=100,
+        ge=50,
+        le=1000,
+    ),
 ):
     """Consulta candles históricos na IQ Option."""
 
@@ -319,13 +406,20 @@ async def candles(
             timeframe=timeframe,
             count=count,
         )
+
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
     except Exception as exc:
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Falha na consulta de candles da IQ Option.",
+                "message": (
+                    "Falha na consulta de candles da IQ Option."
+                ),
                 "error": type(exc).__name__,
             },
         ) from exc
@@ -334,7 +428,11 @@ async def candles(
 @app.get("/api/market-signal")
 async def market_signal(
     asset_id: int = Query(gt=0),
-    count: int = Query(default=100, ge=50, le=500),
+    count: int = Query(
+        default=100,
+        ge=50,
+        le=500,
+    ),
 ):
     """
     Usa 5m para confirmar tendência e 1m para confirmar entrada.
@@ -342,6 +440,7 @@ async def market_signal(
     """
 
     asset = ASSET_BY_ID.get(asset_id)
+
     if asset is None:
         raise HTTPException(
             status_code=400,
@@ -353,69 +452,139 @@ async def market_signal(
 
     try:
         analysis_1m, candles_1m = await fetch_and_analyze(
-            asset_id, asset, "1m", count
-        )
-        analysis_5m, candles_5m = await fetch_and_analyze(
-            asset_id, asset, "5m", count
+            asset_id,
+            asset,
+            "1m",
+            count,
         )
 
+        analysis_5m, candles_5m = await fetch_and_analyze(
+            asset_id,
+            asset,
+            "5m",
+            count,
+        )
+
+        # Direção técnica independente do sinal operacional.
         trend_5m = classify_trend(analysis_5m)
+
+        # Sinais operacionais de cada período.
+        trend_signal_5m = str(
+            analysis_5m.get("signal", "WAIT")
+        ).strip().upper()
+
         entry_signal_1m = str(
             analysis_1m.get("signal", "WAIT")
-        ).upper()
+        ).strip().upper()
 
-        if trend_5m == "ALTA" and entry_signal_1m == "CALL":
+        # A confirmação de 5m exige direção e sinal alinhados.
+        trend_confirmed_5m = (
+            (
+                trend_5m == "ALTA"
+                and trend_signal_5m == "CALL"
+            )
+            or
+            (
+                trend_5m == "BAIXA"
+                and trend_signal_5m == "PUT"
+            )
+        )
+
+        # Decisão final: os dois períodos precisam concordar.
+        if (
+            trend_confirmed_5m
+            and trend_5m == "ALTA"
+            and entry_signal_1m == "CALL"
+        ):
             final_signal = "CALL"
             reason = (
-                "Tendência e sinal confirmados em 5m "
-                "e entrada confirmada em 1m."
+                "CALL confirmado: direção técnica de alta, "
+                "confirmação operacional em 5m e entrada CALL em 1m."
             )
-        elif trend_5m == "BAIXA" and entry_signal_1m == "PUT":
+
+        elif (
+            trend_confirmed_5m
+            and trend_5m == "BAIXA"
+            and entry_signal_1m == "PUT"
+        ):
             final_signal = "PUT"
             reason = (
-                "Tendência e sinal confirmados em 5m "
-                "e entrada confirmada em 1m."
+                "PUT confirmado: direção técnica de baixa, "
+                "confirmação operacional em 5m e entrada PUT em 1m."
             )
+
         else:
             final_signal = "WAIT"
+
             if trend_5m == "INDEFINIDA":
                 reason = (
-                    "O gráfico de 5 minutos não apresentou "
-                    "direção e sinal operacional confirmados "
-                    "na mesma direção."
+                    "Direção técnica de 5m indefinida. "
+                    "Aguardar melhores condições."
                 )
+
+            elif not trend_confirmed_5m:
+                reason = (
+                    f"Direção técnica de 5m: {trend_5m}, "
+                    f"mas o sinal operacional de 5m é "
+                    f"{trend_signal_5m}. Confirmação insuficiente."
+                )
+
+            elif entry_signal_1m != trend_signal_5m:
+                reason = (
+                    "Os sinais operacionais de 1m e 5m "
+                    "estão divergentes. Aguardar alinhamento."
+                )
+
             else:
                 reason = (
-                    "Os gráficos de 1m e 5m não apresentaram "
-                    "confirmação na mesma direção."
+                    "Não existem confirmações suficientes "
+                    "para liberar uma entrada."
                 )
 
         monitor_record = {
             "registered": False,
-            "reason": "Somente sinais CALL/PUT em candles 1m e 5m já fechados são registrados.",
+            "reason": (
+                "Somente sinais CALL/PUT em candles 1m e 5m "
+                "já fechados são registrados."
+            ),
         }
-        if final_signal in ("CALL", "PUT"):
-            from datetime import datetime, timedelta, timezone
 
+        if final_signal in ("CALL", "PUT"):
             signal_candle_dt = _timestamp_to_datetime(
                 candles_1m[-1]["timestamp"]
             )
+
             trend_candle_dt = _timestamp_to_datetime(
                 candles_5m[-1]["timestamp"]
             )
+
             now_utc = datetime.now(timezone.utc)
-            one_minute_closed = now_utc >= signal_candle_dt + timedelta(minutes=1)
-            five_minute_closed = now_utc >= trend_candle_dt + timedelta(minutes=5)
+
+            one_minute_closed = (
+                now_utc
+                >= signal_candle_dt + timedelta(minutes=1)
+            )
+
+            five_minute_closed = (
+                now_utc
+                >= trend_candle_dt + timedelta(minutes=5)
+            )
+
             if one_minute_closed and five_minute_closed:
                 saved = register_signal(
                     asset_id=asset_id,
                     asset=asset,
                     direction=final_signal,
                     signal_candle_at=signal_candle_dt,
-                    entry_at=signal_candle_dt + timedelta(minutes=1),
-                    strategy="dual_timeframe_confirmation_v0.9.0",
+                    entry_at=(
+                        signal_candle_dt + timedelta(minutes=1)
+                    ),
+                    strategy=(
+                        "dual_timeframe_confirmation_v0.9.1"
+                    ),
                     observed_at=now_utc,
                 )
+
                 monitor_record = {
                     "registered": True,
                     "signal_id": saved["id"],
@@ -423,11 +592,15 @@ async def market_signal(
                     "result": saved["result"],
                     "entry_at": saved["entry_at"],
                     "expiry_at": saved["expiry_at"],
-                    "note": "Registro teórico; nenhuma ordem foi executada.",
+                    "note": (
+                        "Registro teórico; nenhuma ordem foi executada."
+                    ),
                 }
+
             else:
                 monitor_record["reason"] = (
-                    "Sinal não registrado porque o último candle de 1m ou 5m ainda pode estar aberto."
+                    "Sinal não registrado porque o último candle "
+                    "de 1m ou 5m ainda pode estar aberto."
                 )
 
         response = {
@@ -435,15 +608,16 @@ async def market_signal(
             "asset_id": asset_id,
             "asset_name": f"{asset} OTC",
             "signal": final_signal,
-            "suggested_expiry_minutes": SUGGESTED_EXPIRY_MINUTES,
-            "strategy": "dual_timeframe_confirmation_v0.9.0",
+            "suggested_expiry_minutes": (
+                SUGGESTED_EXPIRY_MINUTES
+            ),
+            "strategy": (
+                "dual_timeframe_confirmation_v0.9.1"
+            ),
             "trend_5m": trend_5m,
-            "trend_direction_5m": analysis_5m.get(
-                "trend_direction", "INDEFINIDA"
-            ),
-            "trend_confirmed_5m": analysis_5m.get(
-                "trend_confirmed", False
-            ),
+            "trend_direction_5m": trend_5m,
+            "trend_operational_signal_5m": trend_signal_5m,
+            "trend_confirmed_5m": trend_confirmed_5m,
             "entry_signal_1m": entry_signal_1m,
             "analysis_1m": analysis_1m,
             "analysis_5m": analysis_5m,
@@ -465,17 +639,25 @@ async def market_signal(
                 "Teste em conta demo antes de qualquer decisão."
             ),
         }
+
         return response
 
     except HTTPException:
         raise
+
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
     except Exception as exc:
         raise HTTPException(
             status_code=502,
             detail={
-                "message": "Não foi possível gerar o sinal de mercado.",
+                "message": (
+                    "Não foi possível gerar o sinal de mercado."
+                ),
                 "error": type(exc).__name__,
             },
         ) from exc
@@ -484,9 +666,20 @@ async def market_signal(
 @app.get("/api/backtest")
 async def backtest(
     asset_id: int = Query(gt=0),
-    count: int = Query(default=1000, ge=100, le=1000),
-    payout: float = Query(default=0.87, gt=0, le=1),
-    stake: float = Query(default=10.0, gt=0),
+    count: int = Query(
+        default=1000,
+        ge=100,
+        le=1000,
+    ),
+    payout: float = Query(
+        default=0.87,
+        gt=0,
+        le=1,
+    ),
+    stake: float = Query(
+        default=10.0,
+        gt=0,
+    ),
 ):
     """
     Executa backtest histórico em memória.
@@ -494,6 +687,7 @@ async def backtest(
     """
 
     asset = ASSET_BY_ID.get(asset_id)
+
     if asset is None:
         raise HTTPException(
             status_code=400,
@@ -509,21 +703,28 @@ async def backtest(
             timeframe="1m",
             count=count,
         )
+
         data_5m = await get_iqoption_candles(
             asset_id=asset_id,
             timeframe="5m",
             count=count,
         )
 
-        if not data_1m.get("success") or not data_5m.get("success"):
+        if (
+            not data_1m.get("success")
+            or not data_5m.get("success")
+        ):
             raise HTTPException(
                 status_code=502,
-                detail="Não foi possível obter os candles históricos.",
+                detail=(
+                    "Não foi possível obter os candles históricos."
+                ),
             )
 
         normalized_1m = normalize_market_candles(
             data_1m.get("candles")
         )
+
         normalized_5m = normalize_market_candles(
             data_5m.get("candles")
         )
@@ -535,19 +736,28 @@ async def backtest(
             payout=payout,
             stake=stake,
         )
+
         result["asset_id"] = asset_id
+
         result["candles_received"] = {
             "1m": len(normalized_1m),
             "5m": len(normalized_5m),
         }
+
         result["data_source"] = "IQ Option MCP"
         result["execution_enabled"] = False
+
         return result
 
     except HTTPException:
         raise
+
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -569,8 +779,10 @@ def signal(request: AnalyzeRequest):
     """Gera sinal para candles enviados manualmente."""
 
     result = run_analysis(request)
+
     result["warning"] = (
         "Sinal técnico experimental. "
         "Confirme em conta demo; não é garantia de resultado."
     )
+
     return result
