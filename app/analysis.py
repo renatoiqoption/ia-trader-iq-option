@@ -1,5 +1,6 @@
+from pathlib import Path
 
-from math import isfinite
+code = '''from math import isfinite
 from statistics import mean
 
 
@@ -363,13 +364,14 @@ def analyze_candles(candles: list[dict]) -> dict:
         and last["close"] < ema_fast
     )
 
-     if up_trend:
+    # Direção técnica independente do sinal operacional
+    if up_trend:
         trend_direction = "ALTA"
     elif down_trend:
         trend_direction = "BAIXA"
     else:
         trend_direction = "INDEFINIDA"
-        
+
     # Confirmação do MACD
     up_macd = (
         macd_data["histogram"] > 0
@@ -477,7 +479,7 @@ def analyze_candles(candles: list[dict]) -> dict:
 
     return {
         "signal": decision,
-        "strategy": "confirmation_v0.8",
+        "strategy": "confirmation_v0.8.1",
 
         "indicators": {
             "ema_9": round(ema_fast, 6),
@@ -541,3 +543,13 @@ def analyze_candles(candles: list[dict]) -> dict:
             "ser validados por backtest e conta demo."
         ),
     }
+'''
+
+path = Path("/mnt/data/analysis.py")
+path.write_text(code, encoding="utf-8")
+
+# Verificação de sintaxe antes de entregar
+compile(code, str(path), "exec")
+
+print(f"Arquivo criado e validado: {path}")
+print(f"Linhas: {len(code.splitlines())}")
