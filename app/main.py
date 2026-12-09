@@ -177,45 +177,24 @@ def run_analysis(request: AnalyzeRequest) -> dict:
 
 def classify_trend(analysis: dict) -> str:
     """
-    Classifica a tendência identificada no período de 5 minutos.
+    Classifica a tendência com confirmação operacional em 5 minutos.
     """
 
     trend = str(
-        analysis.get("trend", "")
-    ).strip().lower()
+        analysis.get("trend_direction", "")
+    ).strip().upper()
 
-    bullish_values = {
-        "up",
-        "uptrend",
-        "bullish",
-        "alta",
-        "alta_confirmada",
-        "tendencia de alta",
-    }
+    signal = str(
+        analysis.get("signal", "WAIT")
+    ).strip().upper()
 
-    bearish_values = {
-        "down",
-        "downtrend",
-        "bearish",
-        "baixa",
-        "baixa_confirmada",
-        "tendencia de baixa",
-    }
-
-    if trend in bullish_values:
+    if trend == "ALTA" and signal == "CALL":
         return "ALTA"
 
-    if trend in bearish_values:
-        return "BAIXA"
-
-    if "alta" in trend or "bull" in trend:
-        return "ALTA"
-
-    if "baixa" in trend or "bear" in trend:
+    if trend == "BAIXA" and signal == "PUT":
         return "BAIXA"
 
     return "INDEFINIDA"
-
 
 async def fetch_and_analyze(
     asset_id: int,
