@@ -3,6 +3,19 @@ from math import isfinite
 from statistics import mean
 
 
+# Configurações dos filtros
+ATR_PERIOD = 14
+CONSOLIDATION_WINDOW = 20
+
+# Volatilidade mínima relativa ao preço.
+# 0.00002 equivale a 0,002%.
+MIN_ATR_PERCENT = 0.00002
+
+# Critérios para identificar consolidação.
+MAX_EMA_GAP_ATR = 0.15
+MAX_RANGE_ATR = 2.5
+
+
 def _validate(values, minimum, label):
     if len(values) < minimum:
         raise ValueError(
@@ -20,13 +33,17 @@ def _validate(values, minimum, label):
 
 def ema(values: list[float], period: int) -> float:
     """Calcula a média móvel exponencial."""
+
     if period <= 0:
         raise ValueError("O período da EMA deve ser positivo.")
 
     _validate(values, period, "EMA")
 
     alpha = 2 / (period + 1)
-    result = mean(float(x) for x in values[:period])
+
+    result = mean(
+        float(x) for x in values[:period]
+    )
 
     for price in values[period:]:
         result = (
@@ -39,6 +56,7 @@ def ema(values: list[float], period: int) -> float:
 
 def rsi(values: list[float], period: int = 14) -> float:
     """Calcula o RSI com suavização de Wilder."""
+
     if period <= 0:
         raise ValueError("O período do RSI deve ser positivo.")
 
@@ -80,14 +98,20 @@ def rsi(values: list[float], period: int = 14) -> float:
 
 def macd(values: list[float]) -> dict:
     """Calcula MACD 12, 26 e sinal 9."""
+
     _validate(values, 35, "MACD")
 
     alpha_fast = 2 / 13
     alpha_slow = 2 / 27
     alpha_signal = 2 / 10
 
-    fast = mean(float(x) for x in values[:12])
-    slow = mean(float(x) for x in values[:26])
+    fast = mean(
+        float(x) for x in values[:12]
+    )
+
+    slow = mean(
+        float(x) for x in values[:26]
+    )
 
     line_values = []
 
@@ -126,15 +150,121 @@ def macd(values: list[float]) -> dict:
     }
 
 
+def atr(candles: list[dict], period: int = ATR_PERIOD) -> float:
+    """Calcula o ATR usando suavização de Wilder."""
+
+    if period <= 0:
+        raise ValueError("O período do ATR deve ser positivo.")
+
+    if len(candles) < period + 1:
+        raise ValueError(
+            f"São necessários pelo menos {period + 1} candles para o ATR."
+        )
+
+    true_ranges = []
+
+    for i in range(1, len(candles)):
+        current = candles[i]
+        previous = candles[i - 1]
+
+        high = current["high"]
+        low = current["low"]
+        previous_close = previous["close"]
+
+        true_range = max(
+            high - low,
+            abs(high - previous_close),
+            abs(low - previous_close),
+        )
+
+        true_ranges.append(true_range)
+
+    result = mean(true_ranges[:period])
+
+    for value in true_ranges[period:]:
+        result = (
+            (period - 1) * result + value
+        ) / period
+
+    return result
+
+
+def detect_consolidation(
+    candles: list[dict],
+    atr_value: float,
+    ema_fast: float,
+    ema_slow: float,
+) -> dict:
+    """Identifica possível mercado lateral."""
+
+    if atr_value <= 0:
+        return {
+            "is_consolidating": True,
+            "range_atr": None,
+            "ema_gap_atr": None,
+            "reason": "ATR inválido ou igual a zero.",
+        }
+
+    recent = candles[-CONSOLIDATION_WINDOW:]
+
+    recent_high = max(
+        candle["high"] for candle in recent
+    )
+
+    recent_low = min(
+        candle["low"] for candle in recent
+    )
+
+    recent_range = recent_high - recent_low
+
+    range_atr = recent_range / atr_value
+
+    ema_gap_atr = (
+        abs(ema_fast - ema_slow) / atr_value
+    )
+
+    is_consolidating = (
+        range_atr <= MAX_RANGE_ATR
+        and ema_gap_atr <= MAX_EMA_GAP_ATR
+    )
+
+    if is_consolidating:
+        reason = (
+            "Mercado lateral: amplitude recente e "
+            "distância entre as EMAs reduzidas."
+        )
+    else:
+        reason = (
+            "Não foram identificadas as duas condições "
+            "de consolidação."
+        )
+
+    return {
+        "is_consolidating": is_consolidating,
+        "range_atr": round(range_atr, 4),
+        "ema_gap_atr": round(ema_gap_atr, 4),
+        "reason": reason,
+    }
+
+
 def analyze_candles(candles: list[dict]) -> dict:
     """
     Analisa candles OHLC e retorna CALL, PUT ou WAIT.
+
+    Estratégia:
+    - EMA 9 e EMA 21
+    - RSI 14
+    - MACD 12, 26 e 9
+    - Candle de confirmação
+    - ATR 14
+    - Filtro de consolidação
+
     Não executa operações.
     """
 
     if len(candles) < 50:
         raise ValueError(
-            "Envie pelo menos 50 candles para a estratégia de confirmação."
+            "Envie pelo menos 50 candles para a estratégia."
         )
 
     normalized = []
@@ -194,8 +324,33 @@ def analyze_candles(candles: list[dict]) -> dict:
     ema_slow = ema(closes, 21)
     momentum = rsi(closes, 14)
     macd_data = macd(closes)
+    atr_value = atr(normalized, ATR_PERIOD)
 
     last = normalized[-1]
+
+    # Filtro de volatilidade
+    atr_percent = atr_value / last["close"]
+
+    volatility_ok = (
+        atr_percent >= MIN_ATR_PERCENT
+    )
+
+    # Filtro de consolidação
+    consolidation = detect_consolidation(
+        normalized,
+        atr_value,
+        ema_fast,
+        ema_slow,
+    )
+
+    market_is_consolidating = (
+        consolidation["is_consolidating"]
+    )
+
+    market_conditions_ok = (
+        volatility_ok
+        and not market_is_consolidating
+    )
 
     # Confirmação da tendência
     up_trend = (
@@ -253,7 +408,27 @@ def analyze_candles(candles: list[dict]) -> dict:
     )
 
     # Decisão final
-    if (
+    if not volatility_ok:
+        decision = "WAIT"
+        trend = "volatilidade insuficiente"
+        confirmations = max(call_count, put_count)
+
+        reason = (
+            "Operação bloqueada: volatilidade abaixo "
+            "do limite mínimo definido pelo ATR."
+        )
+
+    elif market_is_consolidating:
+        decision = "WAIT"
+        trend = "mercado em consolidação"
+        confirmations = max(call_count, put_count)
+
+        reason = (
+            "Operação bloqueada: mercado lateral "
+            "identificado pelo filtro de consolidação."
+        )
+
+    elif (
         up_trend
         and up_macd
         and call_count >= 3
@@ -263,8 +438,9 @@ def analyze_candles(candles: list[dict]) -> dict:
         confirmations = call_count
 
         reason = (
-            "Tendência de alta, MACD positivo "
-            "e pelo menos 3 de 4 confirmações alinhadas."
+            "Tendência de alta, MACD positivo e pelo "
+            "menos 3 de 4 confirmações alinhadas. "
+            "Filtros de mercado aprovados."
         )
 
     elif (
@@ -277,17 +453,15 @@ def analyze_candles(candles: list[dict]) -> dict:
         confirmations = put_count
 
         reason = (
-            "Tendência de baixa, MACD negativo "
-            "e pelo menos 3 de 4 confirmações alinhadas."
+            "Tendência de baixa, MACD negativo e pelo "
+            "menos 3 de 4 confirmações alinhadas. "
+            "Filtros de mercado aprovados."
         )
 
     else:
         decision = "WAIT"
-        trend = "indefinida ou sem confirmação suficiente"
-        confirmations = max(
-            call_count,
-            put_count
-        )
+        trend = "sem confirmação suficiente"
+        confirmations = max(call_count, put_count)
 
         reason = (
             "Confirmações insuficientes ou indicadores "
@@ -296,7 +470,7 @@ def analyze_candles(candles: list[dict]) -> dict:
 
     return {
         "signal": decision,
-        "strategy": "confirmation",
+        "strategy": "confirmation_v0.8",
 
         "indicators": {
             "ema_9": round(ema_fast, 6),
@@ -306,7 +480,12 @@ def analyze_candles(candles: list[dict]) -> dict:
             "macd_signal": round(macd_data["signal"], 8),
             "macd_histogram": round(
                 macd_data["histogram"],
-                8
+                8,
+            ),
+            "atr_14": round(atr_value, 8),
+            "atr_percent": round(
+                atr_percent * 100,
+                6,
             ),
         },
 
@@ -319,6 +498,26 @@ def analyze_candles(candles: list[dict]) -> dict:
             "checks": checks,
         },
 
+        "filters": {
+            "volatility": {
+                "passed": volatility_ok,
+                "atr_percent": round(
+                    atr_percent * 100,
+                    6,
+                ),
+                "minimum_atr_percent": (
+                    MIN_ATR_PERCENT * 100
+                ),
+            },
+
+            "consolidation": {
+                "passed": not market_is_consolidating,
+                **consolidation,
+            },
+
+            "market_conditions_ok": market_conditions_ok,
+        },
+
         "trend": trend,
         "reason": reason,
         "data_points": len(closes),
@@ -327,6 +526,7 @@ def analyze_candles(candles: list[dict]) -> dict:
 
         "disclaimer": (
             "Sinal experimental. Não é recomendação "
-            "nem garantia de lucro. Valide em conta demo."
+            "nem garantia de lucro. Os filtros precisam "
+            "ser validados por backtest e conta demo."
         ),
     }
