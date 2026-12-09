@@ -1,58 +1,84 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+import os
 from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from app.analysis import analyze_candles
 
 app = FastAPI(
     title="IA Trader IQ Option",
-    version="0.1.0",
-    description="API de análise técnica e geração de sinais. Não executa operações."
+    version="0.2.0",
+    description="API experimental de análise técnica e geração de sinais. Não executa operações.",
 )
 
+
 class Candle(BaseModel):
-    timestamp: str
-    open: float
-    high: float
-    low: float
-    close: float
+    model_config = ConfigDict(extra="forbid")
+    timestamp: str = Field(min_length=1, max_length=64)
+    open: float = Field(gt=0)
+    high: float = Field(gt=0)
+    low: float = Field(gt=0)
+    close: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_ohlc(self):
+        if self.high < max(self.open, self.close, self.low):
+            raise ValueError("A máxima deve ser o maior valor do candle.")
+        if self.low > min(self.open, self.close, self.high):
+            raise ValueError("A mínima deve ser o menor valor do candle.")
+        return self
+
 
 class AnalyzeRequest(BaseModel):
-    asset: str = Field(min_length=3, max_length=20)
-    timeframe: Literal["1m", "5m", "15m"] = "1m"
-    candles: list[Candle] = Field(min_length=30, max_length=500)
+    model_config = ConfigDict(extra="forbid")
+    asset: Literal["EUR/USD", "GBP/USD", "USD/JPY"]
+    timeframe: Literal["1m", "5m"]
+    candles: list[Candle] = Field(min_length=50, max_length=500)
+
+
+def run_analysis(request: AnalyzeRequest) -> dict:
+    try:
+        result = analyze_candles([c.model_dump() for c in request.candles])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result.update({"asset": request.asset, "timeframe": request.timeframe})
+    return result
+
 
 @app.get("/")
 def root():
-    return {"name": "IA Trader IQ Option", "status": "online", "mode": "signals_only"}
+    return {"name": "IA Trader IQ Option", "version": "0.2.0", "status": "online", "mode": "signals_only"}
+
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "execution_enabled": False}
+
 
 @app.get("/api/status")
 def status():
+    configured = bool(os.getenv("IQOPTION_MCP_URL") and os.getenv("IQOPTION_MCP_TOKEN"))
     return {
         "service": "online",
-        "iqoption_mcp_configured": bool(__import__("os").getenv("IQOPTION_MCP_URL")
-                                        and __import__("os").getenv("IQOPTION_MCP_TOKEN")),
+        "iqoption_mcp_configured": configured,
+        "iqoption_mcp_connected": False,
         "live_market_data": False,
         "order_execution": False,
-        "note": "A integração MCP ainda precisa ser validada antes de habilitar dados ao vivo."
+        "supported_assets": ["EUR/USD", "GBP/USD", "USD/JPY"],
+        "supported_timeframes": ["1m", "5m"],
+        "strategy": "confirmation",
+        "note": "Variáveis presentes não comprovam conexão MCP. Dados ao vivo ainda não foram validados.",
     }
+
 
 @app.post("/api/analyze")
 def analyze(request: AnalyzeRequest):
-    result = analyze_candles([c.model_dump() for c in request.candles])
-    result.update({"asset": request.asset.upper(), "timeframe": request.timeframe})
-    return result
+    return run_analysis(request)
+
 
 @app.post("/api/signal")
 def signal(request: AnalyzeRequest):
-    result = analyze_candles([c.model_dump() for c in request.candles])
-    if result["signal"] == "WAIT":
-        return result | {"asset": request.asset.upper(), "timeframe": request.timeframe}
-    return result | {
-        "asset": request.asset.upper(),
-        "timeframe": request.timeframe,
-        "warning": "Sinal técnico experimental; confirme em conta demo. Não é garantia de resultado."
-    }
+    result = run_analysis(request)
+    result["warning"] = "Sinal técnico experimental. Confirme em conta demo; não é garantia de resultado."
+    return result
