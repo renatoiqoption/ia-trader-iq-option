@@ -363,6 +363,13 @@ def analyze_candles(candles: list[dict]) -> dict:
         and last["close"] < ema_fast
     )
 
+     if up_trend:
+        trend_direction = "ALTA"
+    elif down_trend:
+        trend_direction = "BAIXA"
+    else:
+        trend_direction = "INDEFINIDA"
+        
     # Confirmação do MACD
     up_macd = (
         macd_data["histogram"] > 0
@@ -519,6 +526,10 @@ def analyze_candles(candles: list[dict]) -> dict:
         },
 
         "trend": trend,
+        "trend_direction": trend_direction,
+        "trend_confirmed": (
+            up_trend or down_trend
+        ),
         "reason": reason,
         "data_points": len(closes),
 
