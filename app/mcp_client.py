@@ -1,5 +1,4 @@
 
-
 import os
 
 from mcp import ClientSession
@@ -15,6 +14,7 @@ async def inspect_iqoption_mcp():
             "connected": False,
             "error": "Configuração MCP ausente.",
             "tools": [],
+            "order_execution": False,
         }
 
     headers = {"Authorization": f"Bearer {token}"}
@@ -40,6 +40,9 @@ async def inspect_iqoption_mcp():
                     {
                         "name": tool.name,
                         "description": tool.description,
+                        "input_schema": getattr(
+                            tool, "inputSchema", {}
+                        ),
                     }
                     for tool in result.tools
                 ]
