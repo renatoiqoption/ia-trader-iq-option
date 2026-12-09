@@ -21,7 +21,7 @@ from app.mcp_client import (
 
 app = FastAPI(
     title="IA Trader IQ Option",
-    version="0.6.0",
+    version="0.7.0",
     description=(
         "API de análise técnica, confirmação em dois tempos gráficos "
         "e backtest histórico. Somente leitura. "
