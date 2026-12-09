@@ -3,6 +3,7 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.mcp_client import inspect_iqoption_mcp
 
 from app.analysis import analyze_candles
 
@@ -56,20 +57,30 @@ def health():
     return {"status": "ok", "execution_enabled": False}
 
 
+
 @app.get("/api/status")
-def status():
-    configured = bool(os.getenv("IQOPTION_MCP_URL") and os.getenv("IQOPTION_MCP_TOKEN"))
+async def status():
+    configured = bool(
+        os.getenv("IQOPTION_MCP_URL")
+        and os.getenv("IQOPTION_MCP_TOKEN")
+    )
+
+    mcp_status = await inspect_iqoption_mcp()
+
     return {
         "service": "online",
         "iqoption_mcp_configured": configured,
-        "iqoption_mcp_connected": False,
+        "iqoption_mcp_connected": mcp_status["connected"],
+        "mcp_tools_count": mcp_status.get("tools_count", 0),
+        "mcp_tools": mcp_status.get("tools", []),
+        "mcp_error": mcp_status.get("error"),
         "live_market_data": False,
         "order_execution": False,
         "supported_assets": ["EUR/USD", "GBP/USD", "USD/JPY"],
         "supported_timeframes": ["1m", "5m"],
         "strategy": "confirmation",
-        "note": "Variáveis presentes não comprovam conexão MCP. Dados ao vivo ainda não foram validados.",
     }
+
 
 
 @app.post("/api/analyze")
