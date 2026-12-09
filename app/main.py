@@ -1,5 +1,6 @@
+from pathlib import Path
 
-import os
+code = '''import os
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
@@ -19,9 +20,11 @@ from app.mcp_client import (
 )
 
 
+APP_VERSION = "0.8.1"
+
 app = FastAPI(
     title="IA Trader IQ Option",
-    version="0.7.0",
+    version=APP_VERSION,
     description=(
         "API de análise técnica, confirmação em dois tempos gráficos "
         "e backtest histórico. Somente leitura. "
@@ -119,15 +122,17 @@ def normalize_market_candles(data) -> list[dict]:
             if timestamp is None:
                 raise ValueError("Timestamp ausente.")
 
+            high_value = item.get("max", item.get("high"))
+            low_value = item.get("min", item.get("low"))
+
+            if high_value is None or low_value is None:
+                raise ValueError("Máxima ou mínima ausente.")
+
             candle = {
                 "timestamp": str(timestamp),
                 "open": float(item["open"]),
-                "high": float(
-                    item.get("max", item.get("high"))
-                ),
-                "low": float(
-                    item.get("min", item.get("low"))
-                ),
+                "high": float(high_value),
+                "low": float(low_value),
                 "close": float(item["close"]),
             }
 
@@ -177,7 +182,8 @@ def run_analysis(request: AnalyzeRequest) -> dict:
 
 def classify_trend(analysis: dict) -> str:
     """
-    Classifica a tendência com confirmação operacional em 5 minutos.
+    Classifica a tendência em 5 minutos somente quando
+    a direção técnica e o sinal operacional concordam.
     """
 
     trend = str(
@@ -195,6 +201,7 @@ def classify_trend(analysis: dict) -> str:
         return "BAIXA"
 
     return "INDEFINIDA"
+
 
 async def fetch_and_analyze(
     asset_id: int,
@@ -234,7 +241,7 @@ async def fetch_and_analyze(
 def root():
     return {
         "name": "IA Trader IQ Option",
-        "version": "0.6.0",
+        "version": APP_VERSION,
         "status": "online",
         "mode": "signals_only",
         "strategy": "dual_timeframe_confirmation",
@@ -247,7 +254,7 @@ def root():
 def health():
     return {
         "status": "ok",
-        "version": "0.6.0",
+        "version": APP_VERSION,
         "execution_enabled": False,
     }
 
@@ -263,7 +270,7 @@ async def status():
 
     return {
         "service": "online",
-        "version": "0.6.0",
+        "version": APP_VERSION,
         "iqoption_mcp_configured": configured,
         "iqoption_mcp_connected": mcp_status.get(
             "connected", False
@@ -359,8 +366,8 @@ async def market_signal(
 ):
     """
     Gera sinal usando:
-    - 5 minutos para identificar tendência.
-    - 1 minuto para confirmar entrada.
+    - 5 minutos para identificar e confirmar tendência.
+    - 1 minuto para confirmar a entrada.
 
     Não executa operações.
     """
@@ -399,17 +406,15 @@ async def market_signal(
 
         if trend_5m == "ALTA" and entry_signal_1m == "CALL":
             final_signal = "CALL"
-
             reason = (
-                "Tendência de alta confirmada em 5m "
+                "Tendência e sinal confirmados em 5m "
                 "e entrada confirmada em 1m."
             )
 
         elif trend_5m == "BAIXA" and entry_signal_1m == "PUT":
             final_signal = "PUT"
-
             reason = (
-                "Tendência de baixa confirmada em 5m "
+                "Tendência e sinal confirmados em 5m "
                 "e entrada confirmada em 1m."
             )
 
@@ -418,7 +423,9 @@ async def market_signal(
 
             if trend_5m == "INDEFINIDA":
                 reason = (
-                    "Tendência indefinida no gráfico de 5 minutos."
+                    "O gráfico de 5 minutos não apresentou "
+                    "direção e sinal operacional confirmados "
+                    "na mesma direção."
                 )
             else:
                 reason = (
@@ -432,8 +439,14 @@ async def market_signal(
             "asset_name": f"{asset} OTC",
             "signal": final_signal,
             "suggested_expiry_minutes": SUGGESTED_EXPIRY_MINUTES,
-            "strategy": "dual_timeframe_confirmation",
+            "strategy": "dual_timeframe_confirmation_v0.8.1",
             "trend_5m": trend_5m,
+            "trend_direction_5m": analysis_5m.get(
+                "trend_direction", "INDEFINIDA"
+            ),
+            "trend_confirmed_5m": analysis_5m.get(
+                "trend_confirmed", False
+            ),
             "entry_signal_1m": entry_signal_1m,
             "analysis_1m": analysis_1m,
             "analysis_5m": analysis_5m,
@@ -550,6 +563,7 @@ async def backtest(
         }
 
         result["data_source"] = "IQ Option MCP"
+        result["execution_enabled"] = False
 
         return result
 
@@ -595,3 +609,10 @@ def signal(request: AnalyzeRequest):
     )
 
     return result
+'''
+
+path = Path("/mnt/data/main.py")
+path.write_text(code, encoding="utf-8")
+compile(code, str(path), "exec")
+print(f"Arquivo criado e sintaxe Python validada: {path}")
+print(f"Linhas: {len(code.splitlines())}")
