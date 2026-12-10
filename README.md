@@ -1,4 +1,4 @@
-# IA Trader IQ Option — v0.2.0
+# IA Trader IQ Option — v0.12.0
 
 Estratégia experimental de confirmação. Não envia ordens.
 
