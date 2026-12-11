@@ -1,4 +1,5 @@
-# IA Trader IQ Option — v0.12.0
+
+# IA Trader IQ Option — v0.16.0
 
 Estratégia experimental de confirmação. Não envia ordens.
 
@@ -15,3 +16,12 @@ Envie de 50 a 500 candles, do mais antigo para o mais recente.
 Endpoints: GET /, GET /health, GET /api/status, POST /api/analyze, POST /api/signal.
 
 A configuração MCP ainda não prova conexão real. Dados ao vivo ainda não foram integrados. Execução de ordens permanece desabilitada. Faça backtest e validação em conta demo antes de considerar qualquer uso operacional.
+
+
+## v0.16.0 — Laboratório de condições operacionais
+
+- Adiciona cinco filtros predefinidos para estudo descritivo dos sinais já gerados.
+- Separa os resultados cronologicamente em desenvolvimento (70%) e fora da amostra (30%).
+- Exige pelo menos 20 operações no desenvolvimento e 30 no OOS para marcar amostra mínima.
+- Não otimiza indicadores, não altera regras de entrada e não executa ordens.
+- A estratégia continua experimental; resultados históricos não garantem desempenho futuro.
